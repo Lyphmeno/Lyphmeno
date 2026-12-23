@@ -1,0 +1,54 @@
+# Draws the profile picture every hour and publishes it on the "output" branch.
+# generate.mjs is built from the PixelArtCoding repository.
+name: Living profile
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [generate.mjs, .github/workflows/profile.yml]
+
+permissions:
+  contents: write # push the picture
+  actions: write # keep the schedule on
+
+concurrency:
+  group: living-profile
+  cancel-in-progress: true
+
+jobs:
+  draw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      # If GitHub doesn't answer, this step fails and the last picture stays online.
+      - name: Draw
+        run: node generate.mjs --out out/profile.gif
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # One commit, replaced every time, so the history never grows.
+      - name: Publish
+        working-directory: out
+        run: |
+          git init -q -b output
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add profile.gif
+          git commit -q -m "Profile picture"
+          git push -q --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" output
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # GitHub turns schedules off after 60 days without activity in a public repository.
+      - name: Keep the schedule on
+        run: gh workflow enable profile.yml --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

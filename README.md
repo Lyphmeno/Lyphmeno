@@ -1,5 +1,12 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Lyphmeno/Lyphmeno/output/profile.gif" width="768" alt="A pixel art mountain lake drawn from my last 52 weeks on GitHub: one peak per week above the contribution graph, with the season, the light and the weather of Paris">
+</p>
 
+<p align="center">
+  My last 52 weeks on GitHub, as a landscape. One peak per week, one tree per active day, one star per public repository.<br>
+  The season, the light and the weather are those of Paris, right now. Every pixel is computed, every hour.
+</p>
 
-![](https://media.tenor.com/4ryx66tWEhcAAAAd/pixel-study.gif)
-
-[![](https://badge42.vercel.app/api/v2/cljbd5ceo007308mltneinai5/stats?cursusId=21&coalitionId=48)](https://github.com/JaeSeoKim/badge42)
+<p align="center">
+  <sub>Weather data by <a href="https://open-meteo.com/">Open-Meteo.com</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>)</sub>
+</p>
