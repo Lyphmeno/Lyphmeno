@@ -1,10 +1,10 @@
-# Draws the profile picture every hour and publishes it on the "output" branch.
+# Draws the profile picture twice an hour and publishes it on the "output" branch.
 # generate.mjs is built from the PixelArtCoding repository.
 name: Living profile
 
 on:
   schedule:
-    - cron: '17 * * * *'
+    - cron: '17,47 * * * *' # twice, because GitHub sometimes skips a scheduled run
   workflow_dispatch:
   push:
     branches: [main]
