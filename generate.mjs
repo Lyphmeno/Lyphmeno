@@ -1004,6 +1004,31 @@ function drawTiny(s, text, x, y, color) {
   }
 }
 
+// src/core/layer.ts
+var NOTHING = 255;
+function makeLayer(width, height, remember = 1) {
+  const kept = /* @__PURE__ */ new Map();
+  return {
+    /** The remembered pixels (255 where nothing was drawn). */
+    get(key, draw) {
+      let s = kept.get(key);
+      if (!s) {
+        if (kept.size >= remember) kept.delete(kept.keys().next().value);
+        s = new Screen(width, height);
+        s.data.fill(NOTHING);
+        draw(s);
+        kept.set(key, s);
+      }
+      return s.data;
+    },
+    /** Draws it on a screen of the same size. */
+    stamp(target, key, draw) {
+      const data = this.get(key, draw);
+      for (let i = 0; i < data.length; i++) if (data[i] !== NOTHING) target.data[i] = data[i];
+    }
+  };
+}
+
 // src/brand/signature.ts
 var MOON = ["..111..", ".11....", "11...2.", "11..222", "11...2.", ".11...1", "..1111."];
 var LETTERS = [
@@ -1566,14 +1591,18 @@ function makeWeather(o) {
   const n = noise(o.weather === "storm" ? 141 : 127);
   const w = TAU / o.loop;
   const isSky = (c) => c < FAR || c >= LIGHT && c < MIST;
+  const highLayer = makeLayer(W2, HZ2);
   function drawClouds(s, t) {
     if (weather === "clear") return;
     const drift = Math.round(Math.sin(t * TAU / o.total) * (weather === "wind" ? 26 : 13));
+    const clouds = highLayer.get(drift, (l) => paintClouds(l, drift));
+    for (let i = 0; i < clouds.length; i++) if (clouds[i] !== 255 && isSky(s.data[i])) s.data[i] = clouds[i];
+  }
+  function paintClouds(s, drift) {
     if (isOvercast(weather)) {
       const ramp = o.light === "night" ? [SKY + 3, SKY + 4, SKY + 5, SKY + 6, SKY + 7, SKY + 8, SKY + 9, SKY + 10] : [SKY + 3, SKY + 5, SKY + 6, SKY + 7, SKY + 8, SKY + 9, SKY + 10, SKY + 11, SNOW];
       const rough = { rain: 9, snow: 5, fog: 2.5, storm: 13 }[weather];
       for (let y = 0; y < HZ2; y++) for (let x = 0; x < W2; x++) {
-        if (!isSky(s.get(x, y))) continue;
         const h = (py) => n.fbm2((x + drift) / 58, py / (13 + py * 0.05) + 3, 5);
         const roll = (h(y) - h(y - 3)) * rough * 1.6 + (h(y) - 0.5) * rough * 0.7;
         const v = y / HZ2 * ramp.length * 0.62 + 1.6 - roll + (bayer(x + drift + 64, y) - 0.5) * 0.9;
@@ -1585,7 +1614,6 @@ function makeWeather(o) {
     const sx = windy ? 95 : 44, sy = windy ? 6.5 : 15, cover = windy ? 0.52 : 0.47;
     const body = (x, y) => n.fbm2((x + drift) / sx + 11, y / sy + 2, 5) - cover - Math.max(0, y - 74) / 110;
     for (let y = 0; y < HZ2; y++) for (let x = 0; x < W2; x++) {
-      if (!isSky(s.get(x, y))) continue;
       const d = body(x, y) - words(x, y);
       if (d < 0.036 * bayer(x + drift + 64, y)) continue;
       const a = Math.atan2(src.y - y, src.x - x);
@@ -1603,49 +1631,61 @@ function makeWeather(o) {
     storm: [{ p: 0.7, y: 74, w: 80, h: 15 }, { p: 0.2, y: 98, w: 96, h: 12 }],
     snow: [{ p: 0.72, y: 88, w: 74, h: 12 }, { p: 0.22, y: 104, w: 80, h: 9 }]
   }[weather];
+  const lowLayers = PUFFS.map(() => makeLayer(W2, HZ2));
   function drawLowClouds(s, time) {
     PUFFS.forEach((c, k) => {
-      const cx = Math.round((c.p + time * (weather === "wind" || weather === "storm" ? 2 : 1) / o.total) % 1 * (W2 + 2.6 * c.w) - 1.3 * c.w);
-      const body = (dx, dy) => {
-        const v = dy > 0 ? dy / (c.h * 0.55) : dy / c.h;
-        return 0.62 - (dx / c.w) ** 2 * 0.8 - v * v * 0.5 + (n.fbm2(dx / (c.h * 1.9) + 40 + k * 31, dy / (c.h * 0.8) + 50, 5) - 0.5) * 1.7;
-      };
-      for (let dy = -Math.ceil(c.h * 1.7); dy <= c.h; dy++) for (let dx = -Math.ceil(c.w * 1.3); dx <= c.w * 1.3; dx++) {
-        const x = cx + dx, y = c.y + dy, d = body(dx, dy);
-        if (y >= HZ2 - 14 || d < 0.1 + 0.16 * bayer(dx + 256, dy + 64)) continue;
-        const a = Math.atan2(src.y - y, src.x - x);
-        const lit = (d - body(dx + Math.cos(a) * 3, dy + Math.sin(a) * 3)) * 5 + 2.7 - dy / c.h * 1.5;
-        s.set(x, y, CLOUD + clamp(Math.floor(lit + bayer(dx + 256, dy + 64) - 0.5), 0, 5));
-      }
+      const cx = Math.round((c.p + time * (weather === "wind" ? 2 : 1) / o.total) % 1 * (W2 + 2.6 * c.w) - 1.3 * c.w);
+      const pixels = lowLayers[k].get(cx, (l) => paintPuff(l, c, k, cx));
+      for (let i = 0; i < pixels.length; i++) if (pixels[i] !== 255) s.data[i] = pixels[i];
     });
+  }
+  function paintPuff(s, c, k, cx) {
+    const body = (dx, dy) => {
+      const v = dy > 0 ? dy / (c.h * 0.55) : dy / c.h;
+      return 0.62 - (dx / c.w) ** 2 * 0.8 - v * v * 0.5 + (n.fbm2(dx / (c.h * 1.9) + 40 + k * 31, dy / (c.h * 0.8) + 50, 5) - 0.5) * 1.7;
+    };
+    for (let dy = -Math.ceil(c.h * 1.7); dy <= c.h; dy++) for (let dx = -Math.ceil(c.w * 1.3); dx <= c.w * 1.3; dx++) {
+      const x = cx + dx, y = c.y + dy, d = body(dx, dy);
+      if (x < 0 || x >= W2 || y >= HZ2 - 14 || d < 0.1 + 0.16 * bayer(dx + 256, dy + 64)) continue;
+      const a = Math.atan2(src.y - y, src.x - x);
+      const lit = (d - body(dx + Math.cos(a) * 3, dy + Math.sin(a) * 3)) * 5 + 2.7 - dy / c.h * 1.5;
+      s.set(x, y, CLOUD + clamp(Math.floor(lit + bayer(dx + 256, dy + 64) - 0.5), 0, 5));
+    }
   }
   function drawFog(s, t) {
     if (weather !== "fog") return;
     const drift = Math.round(Math.sin(t * TAU / o.total) * 24);
-    for (let y = 40; y < s.height; y++) for (let x = 0; x < W2; x++) {
-      const thick = y < HZ2 ? Math.pow(clamp((y - 40) / (HZ2 - 48)), 1.3) : clamp(1.05 - (y - HZ2) / 62);
-      const k = thick * (0.3 + 1.05 * n.fbm2((x + drift) / 70, y / 11 + 20));
-      const level = clamp(Math.floor(k * 1.15 * FOG_LEVELS.length + (bayer(x, y) - 0.5) * 0.9), 0, FOG_LEVELS.length);
-      if (level > 0) s.set(x, y, o.fog[(level - 1) * 256 + s.get(x, y)]);
-    }
+    const { height } = s;
+    fogLayer ??= makeLayer(W2, height);
+    const levels = fogLayer.get(drift, (l) => {
+      for (let y = 40; y < height; y++) for (let x = 0; x < W2; x++) {
+        const thick = y < HZ2 ? Math.pow(clamp((y - 40) / (HZ2 - 48)), 1.3) : clamp(1.05 - (y - HZ2) / 62);
+        const k = thick * (0.3 + 1.05 * n.fbm2((x + drift) / 70, y / 11 + 20));
+        const level = clamp(Math.floor(k * 1.15 * FOG_LEVELS.length + (bayer(x, y) - 0.5) * 0.9), 0, FOG_LEVELS.length);
+        if (level > 0) l.set(x, y, level);
+      }
+    });
+    for (let i = 0; i < levels.length; i++) if (levels[i] !== 255) s.data[i] = o.fog[(levels[i] - 1) * 256 + s.data[i]];
   }
+  let fogLayer;
   const r = rng(77);
-  const DROPS = Array.from({ length: weather === "storm" ? 340 : 270 }, () => ({ x: r() * (W2 + 60), p: r(), k: 14 + Math.floor(r() * 6), l: 4 + r() * 5, far: r() }));
-  const RINGS = Array.from({ length: 46 }, () => ({ x: r() * W2, y: r(), p: r(), k: 6 + Math.floor(r() * 5) }));
-  const FLAKES = Array.from({ length: 330 }, () => ({ x: r() * W2, p: r(), k: 1 + Math.floor(r() * 3), sway: r() * TAU, near: r() }));
+  const DROPS = Array.from({ length: weather === "storm" ? 110 : 85 }, () => ({ x: r() * (W2 + 60), p: r(), k: 14 + Math.floor(r() * 6), l: 4 + r() * 5, far: r() }));
+  const RINGS = Array.from({ length: 26 }, () => ({ x: r() * W2, y: r(), p: r(), k: 4 + Math.floor(r() * 5) }));
+  const FLAKES = Array.from({ length: 190 }, () => ({ x: r() * W2, p: r(), k: 1 + Math.floor(r() * 3), sway: r() * TAU, near: r() }));
   const BLOWN = Array.from({ length: 46 }, () => ({ x: r(), y: 60 + r() * 118, k: 2 + Math.floor(r() * 3), p: r() * TAU, c: Math.floor(r() * 5) }));
+  const turn = (t, i, rate) => Math.floor(t * rate + i % 5 / 5) / rate;
   function drawRain(s, t, H) {
     const slant = weather === "storm" ? 0.55 : 0.28;
-    for (const d of DROPS) {
-      const y = (d.p + t * d.k / o.loop) % 1 * (H + 20) - 10;
-      for (let i = 0; i < d.l; i++) {
-        const py = y - i, px = d.x - (y - i) * slant;
-        if (d.far < 0.5 && i % 2) continue;
+    for (const [i, d] of DROPS.entries()) {
+      const y = (d.p + turn(t, i, 12.5) * d.k / o.loop) % 1 * (H + 20) - 10;
+      for (let j = 0; j < d.l; j++) {
+        const py = y - j, px = d.x - (y - j) * slant;
+        if (d.far < 0.5 && j % 2) continue;
         s.set(px, py, d.far < 0.5 ? SKY + 9 : d.far < 0.85 ? SKY + 11 : SNOW + 1);
       }
     }
-    for (const g of RINGS) {
-      const age = (g.p + t * g.k / o.loop) % 1, y = HZ2 + 4 + g.y * (H - HZ2 - 6), rad = 1 + age * (2 + g.y * 4);
+    for (const [i, g] of RINGS.entries()) {
+      const age = (g.p + turn(t, i, 5) * g.k / o.loop) % 1, y = HZ2 + 4 + g.y * (H - HZ2 - 6), rad = 1 + age * (2 + g.y * 4);
       if (age > 0.85) continue;
       for (let a = 0; a < TAU; a += 0.35) s.set(g.x + Math.cos(a) * rad, y + Math.sin(a) * rad * 0.35, water + SKY + (age < 0.5 ? 11 : 9));
     }
@@ -1664,9 +1704,9 @@ function makeWeather(o) {
   ];
   function drawBolt(s, clock) {
     if (weather !== "storm") return;
-    const time = clock % 24;
+    const time = clock % 48;
     for (const f of STRIKES) {
-      const age = time - f.at;
+      const age = time - f.at * 2;
       if (age < -1e-3 || age > 0.45) continue;
       const bright = age < 0.12 || age > 0.2 && age < 0.32;
       const b = rng(f.seed);
@@ -1697,8 +1737,8 @@ function makeWeather(o) {
     const H = s.height;
     if (weather === "rain" || weather === "storm") drawRain(s, t, H);
     if (weather === "snow")
-      for (const f of FLAKES) {
-        const y = (f.p + t * f.k / o.loop) % 1 * (H + 6) - 3, x = f.x + Math.sin(t * w * 2 + f.sway) * 3;
+      for (const [i, f] of FLAKES.entries()) {
+        const now = turn(t, i, 10), y = (f.p + now * f.k / o.loop) % 1 * (H + 6) - 3, x = f.x + Math.sin(now * w * 2 + f.sway) * 3;
         s.set(x, y, f.near < 0.5 ? SNOW + 2 : SNOW + 3);
         if (f.near > 0.8) {
           s.set(x + 1, y, SNOW + 3);
@@ -1709,13 +1749,13 @@ function makeWeather(o) {
     if (weather === "wind") {
       const g = rng(9);
       for (let i = 0; i < 9; i++) {
-        const y0 = 58 + g() * 74, x0 = (g() + t * 2 / o.loop) % 1 * (W2 + 120) - 90, len = 34 + g() * 44, bend = 2 + g() * 3;
+        const y0 = 58 + g() * 74, x0 = (g() + turn(t, i, 12.5) * 2 / o.loop) % 1 * (W2 + 120) - 90, len = 34 + g() * 44, bend = 2 + g() * 3;
         for (let k = 0; k < len; k++) if (k % 9 !== 8) s.set(x0 + k, y0 + Math.sin(k / len * 4) * bend, SKY + 11);
       }
       for (let y = HZ2 + 3; y < H; y += 3)
-        for (let x = 0; x < W2; x++) if (n.n2(x / 6 + y * 3 - Math.sin(t * w) * 2, y) > 0.72) s.set(x, y, water + SKY + 11);
-      for (const b of BLOWN) {
-        const x = (b.x + t * b.k / o.loop) % 1 * (W2 + 20) - 10, y = b.y + Math.sin(x / 26 + b.p) * 7;
+        for (let x = 0; x < W2; x++) if (n.n2(x / 6 + y * 3 - Math.sin(turn(t, y, 2.5) * w) * 2, y) > 0.72) s.set(x, y, water + SKY + 11);
+      for (const [i, b] of BLOWN.entries()) {
+        const x = (b.x + turn(t, i, 12.5) * b.k / o.loop) % 1 * (W2 + 20) - 10, y = b.y + Math.sin(x / 26 + b.p) * 7;
         s.set(x, y, LEAF + clamp(b.c, 1, 4));
         s.set(x + 1, y + (b.c % 2 ? 0 : -1), LEAF + clamp(b.c, 1, 4));
       }
@@ -1814,7 +1854,7 @@ function makeWildlife(o) {
     for (let k = 0; k < rows2; k++) {
       const half = r + k * 3 + (tick % 4 === k ? 1 : 0);
       for (let x = -half; x <= half; x++)
-        if (Math.abs(x) > r * 0.45 + k * 2 && n.n1((x + k * 17) / 2.5 + tick % 48 * 0.7) > 0.42) s.set(cx + x, y + k * 2, light);
+        if (Math.abs(x) > r * 0.45 + k * 2 && n.n1((x + k * 17) / 2.5 + tick % (o.loop * 4) * 0.7) > 0.42) s.set(cx + x, y + k * 2, light);
     }
   }
   function wake(s, x, y, length, way) {
@@ -1831,7 +1871,7 @@ function makeWildlife(o) {
     const a = TAU * (t - delay) / o.loop;
     return { x: Math.round(mid - half * Math.cos(a)), way: Math.sin(a) >= 0 ? 1 : -1, speed: Math.abs(Math.sin(a)) };
   }
-  const bob = (t, p = 0) => Math.sin(TAU * t * 5 / o.loop + p) > 0.55 ? 1 : 0;
+  const bob = (t, p = 0) => Math.sin(TAU * t * 7 / o.loop + p) > 0.55 ? 1 : 0;
   function pool(s, cx, cy, rx, ry) {
     for (let y = -ry - 1; y <= ry + 1; y++)
       for (let x = -rx - 3; x <= rx + 3; x++) {
@@ -1849,7 +1889,7 @@ function makeWildlife(o) {
   }
   const X = o.light === "dusk" ? -112 : 0;
   function swim(s, name, t, mid, half, y, { delay = 0, trail = 0 } = {}) {
-    const m = patrol(t, mid, half, delay), w = SPRITES[name][0].length;
+    const m = patrol(t, mid, half, delay * (o.loop / 12)), w = SPRITES[name][0].length;
     if (trail) wake(s, m.x - m.way * (w / 2 - 2), y, trail * m.speed, m.way);
     put(s, name, m.x - Math.floor(w / 2), y + bob(t, delay * 3), { flip: m.way < 0 });
     return m;
@@ -1866,7 +1906,7 @@ function makeWildlife(o) {
     swans(s, t) {
       const winter = o.season === "winter", half = winter ? 9 : 20;
       if (winter) pool(s, X + 236, 176, 46, 9);
-      const a = swim(s, "swan", t, X + 218, half, 174), b = swim(s, "swan", t, X + 252, half * 0.7, 177, { delay: o.loop / 2 });
+      const a = swim(s, "swan", t, X + 218, half, 174), b = swim(s, "swan", t, X + 252, half * 0.7, 177, { delay: 6 });
       ripples(s, a.x, 177, 9, 2);
       ripples(s, b.x, 180, 9, 2);
     },
@@ -1907,7 +1947,7 @@ function makeWildlife(o) {
       swim(s, "beaver", t, X + 222, 34, 173, { trail: 46 });
     },
     fox(s, t) {
-      const m = patrol(t, X + 228, 44), step = m.speed > 0.15 && Math.floor(t * 5) % 2;
+      const m = patrol(t, X + 228, 44), step = m.speed > 0.15 && Math.floor(t * 3) % 2;
       for (let i = -44; i <= 44; i += 7) {
         s.set(X + 228 + i, 177 + Math.abs(i / 7) % 2, water + GROUND);
         s.set(X + 229 + i, 177 + Math.abs(i / 7) % 2, water + GROUND);
@@ -1936,7 +1976,7 @@ function makeWildlife(o) {
   };
   return {
     draw(s, t) {
-      tick = Math.floor(clamp(t, 0, o.loop) * 4);
+      tick = Math.floor(clamp(t, 0, o.loop) * 2.5);
       out.forEach((a) => draw[a](s, t));
     }
   };
@@ -1973,7 +2013,7 @@ function makeSkylife(o) {
   const draw = {
     geese(s, _t, time) {
       const way = season === "autumn" ? -1 : 1, DUR = 15, r = rng(4);
-      for (const start2 of [9, 62]) {
+      for (const start2 of [9]) {
         const k = (time - start2) / DUR;
         if (k < 0 || k > 1) continue;
         const lead = way > 0 ? -10 + k * (W2 + 100) : W2 + 10 - k * (W2 + 100);
@@ -2054,8 +2094,9 @@ function makeSkylife(o) {
 
 // src/scenes/profile/timeline.ts
 var CYCLE = 12;
-var passFor = (weather) => ({ clear: 96, fog: 96, cloudy: 144, snow: 120, wind: 84, rain: 60, storm: 48 })[weather];
-var loopFor = (weather) => passFor(weather) * (weather === "clear" || weather === "fog" ? 3 : 1);
+var VISITS = 96;
+var passFor = (weather) => ({ clear: 96, fog: 480, cloudy: 288, snow: 192, wind: 96, rain: 96, storm: 96 })[weather];
+var loopFor = (weather, light) => passFor(weather) * (weather !== "clear" ? 1 : light === "night" ? 6 : 4);
 var CALM = 4;
 var FIRST = 0.4;
 var SWEEP = 2.5;
@@ -2106,7 +2147,7 @@ function readYear(data) {
 var moonPhase = (ms) => ((ms - Date.UTC(2e3, 0, 6, 18, 14)) / DAY / 29.530588853 % 1 + 1) % 1;
 function makeProfile(data, { season = "winter", light = "night", graph, weather = "clear" } = {}) {
   const H = graph === "bank" ? 252 : graph === "sky" ? 216 : 180;
-  const LOOP = loopFor(weather), PASS = passFor(weather);
+  const LOOP = loopFor(weather, light), PASS = passFor(weather);
   const { days, weeks } = readYear(data);
   const max = Math.max(1, ...weeks);
   const height = weeks.map((c) => Math.pow(c / max, 0.45) * TALLEST);
@@ -2195,7 +2236,7 @@ function makeProfile(data, { season = "winter", light = "night", graph, weather 
   const behind = graph === "sky" ? PAL[SKY + 2] : PAL[DEEP + GROUND + 1];
   PAL.push(mixRGB(behind, [190, 205, 235], 0.16).map(Math.round), ...palette("#13693a", "#1a9447", "#35bf55", "#6bee7c"));
   PAL.push(...wildlifePalette(light, PAL[WATER + SKY + 5]));
-  const wildlife = makeWildlife({ season, light, weather, width: W, horizon: HZ, colors: WILD, water: WATER, loop: CYCLE });
+  const wildlife = makeWildlife({ season, light, weather, width: W, horizon: HZ, colors: WILD, water: WATER, loop: 2 * CYCLE });
   const range = (from, to) => Array.from({ length: to - from }, (_, i) => from + i);
   const fog = weather === "fog" ? mixFog(PAL, [...range(DEEP, DEEP + GROUND), ...range(DEEP + GROUND + 6, DEEP + 64)], [...range(0, BLOCK), ...range(GROUND, WATER + BLOCK), ...range(WATER + GROUND, WATER + 64)]) : new Uint8Array();
   if (weather !== "fog") cloudPalette(PAL, weather, WATER, light === "night");
@@ -2203,7 +2244,7 @@ function makeProfile(data, { season = "winter", light = "night", graph, weather 
   const sky = makeWeather({ weather, season, light, width: W, horizon: HZ, water: WATER, source: MOON2, loop: CYCLE, total: PASS, captions: !!graph, fog });
   const phase = moonPhase(now);
   const ground = makeSeason({ season, width: W, horizon: HZ, light: MOON2, trees, sway: { clear: 0.8, cloudy: 0.9, fog: 0.5, snow: 0.8, rain: 1.3, wind: 2.6, storm: 3 }[weather], loop: CYCLE });
-  const passers = makeSkylife({ season, light, weather, width: W, horizon: HZ, source: MOON2, loop: CYCLE, total: PASS, trees, shore: ground.shore });
+  const passers = makeSkylife({ season, light, weather, width: W, horizon: HZ, source: MOON2, loop: CYCLE, total: VISITS, trees, shore: ground.shore });
   function drawPhase(s) {
     const c = Math.cos(phase * TAU);
     for (let y = -MOON2.r; y <= MOON2.r; y++) {
@@ -2236,6 +2277,7 @@ function makeProfile(data, { season = "winter", light = "night", graph, weather 
     text(`${now2.reduce((a, b) => a + b, 0)} CONTRIBUTIONS`, 8, 8, BLOCK + 1);
     text(`BEST WEEK ${Math.max(...now2)}`, 8, 16, BLOCK);
   }
+  const landLayer = makeLayer(W, H, 30), shoreLayer = makeLayer(W, H), lakeLayer = makeLayer(W, H), bankLayer = makeLayer(W, H);
   return {
     id: "profile",
     title: "A year of commits",
@@ -2250,23 +2292,27 @@ function makeProfile(data, { season = "winter", light = "night", graph, weather 
       t0 = time;
       raise(time);
       s.clip(0, 0, W, HZ);
-      land.draw(s, t, { light: MOON2, loop: CYCLE, stars: light === "night" || light === "dusk" });
-      if (light === "night") drawPhase(s);
+      const step = Math.floor(t * 2.5);
+      landLayer.stamp(s, `${step} ${shown}`, (l) => {
+        l.clip(0, 0, W, HZ);
+        land.draw(l, step / 2.5, { light: MOON2, loop: CYCLE, stars: light === "night" || light === "dusk" });
+        if (light === "night") drawPhase(l);
+        ground.drawSlopes(l);
+      });
       sky.drawClouds(s, slow);
       sky.drawBolt(s, slow);
-      ground.drawSlopes(s);
       sky.drawLowClouds(s, slow);
-      ground.drawShore(s);
+      shoreLayer.stamp(s, 0, (l) => ground.drawShore(l));
       ground.drawTrees(s, t);
-      passers.draw(s, t, slow);
+      passers.draw(s, t, time % VISITS);
       s.clip();
-      land.drawWater(s, still, { water: WATER, light: MOON2, loop: CYCLE, glitter: isOvercast(weather) ? false : "fine", mirror, pace: weather === "wind" || weather === "storm" ? 5 : 3 });
-      ground.drawLake(s, WATER, graph === "bank" ? 194 : H);
+      land.drawWater(s, still, { water: WATER, light: MOON2, loop: CYCLE, glitter: isOvercast(weather) ? false : "fine", mirror, pace: weather === "wind" || weather === "storm" ? 3 : 1 });
+      lakeLayer.stamp(s, 0, (l) => ground.drawLake(l, WATER, graph === "bank" ? 194 : H));
       sky.drawFog(s, slow);
       ground.drawDrift(s, t, CYCLE);
-      wildlife.draw(s, t);
+      wildlife.draw(s, time % (2 * CYCLE));
       sky.drawFall(s, t);
-      if (graph === "bank") ground.drawBank(s, 192, DEEP);
+      if (graph === "bank") bankLayer.stamp(s, 0, (l) => ground.drawBank(l, 192, DEEP));
       if (graph) {
         drawGraph(s, time);
         drawCaptions(s, time);
@@ -2339,8 +2385,6 @@ function encodeGif(scene, { scale = 3, fps = 25, duration = scene.loop ?? 0, sti
   const { width: W2, height: H } = scene;
   const screen = new Screen(W2, H);
   const prev = new Uint8Array(W2 * H);
-  const frame = new Uint8Array(W2 * H);
-  const big = new Uint8Array(W2 * scale * H * scale);
   const CLEAR = scene.palette.length;
   const palette2 = [...scene.palette.map((c) => [...c]), [0, 0, 0]];
   const starts = [];
@@ -2350,30 +2394,65 @@ function encodeGif(scene, { scale = 3, fps = 25, duration = scene.loop ?? 0, sti
   const copies = repeat ? Math.max(0, Math.floor((end - copyFrom) / (copyTo - copyFrom)) - 1) : 0;
   const skip = copies * (copyTo - copyFrom);
   for (let at = 0; at < end || starts.length === 0; at += step(at)) if (at < copyTo || at >= copyTo + skip) starts.push(at);
-  let copyStart = 0, frames = starts.length;
+  let copyStart = 0;
+  const frames = Math.round(starts.length + (copies > 0 ? copies * starts.filter((at) => at >= copyFrom && at < copyTo).length : 0));
   const gif = import_gifenc.default.GIFEncoder();
+  const patch = (at, value) => {
+    const bytes = gif.bytesView();
+    bytes[at] = value & 255;
+    bytes[at + 1] = value >> 8;
+  };
+  let delayAt = 0, shownFor = 0;
   for (let f = 0; f < starts.length; f++) {
-    if (copies > 0 && starts[f] === copyFrom) {
-      copyStart = gif.bytesView().length;
-      frames -= f * copies;
-    }
-    if (copies > 0 && starts[f] === copyTo + skip) {
+    const at = starts[f], first = at === copyFrom || at === copyTo + skip;
+    if (copies > 0 && at === copyTo + skip) {
       const pass = gif.bytesView().slice(copyStart);
       for (let i = 0; i < copies; i++) gif.stream.writeBytes(pass);
-      frames += f * copies;
+      delayAt += copies * pass.length;
     }
+    if (copies > 0 && at === copyFrom) copyStart = gif.bytesView().length;
     screen.clip();
-    scene.draw(screen, duration ? starts[f] / 100 : still);
-    for (let i = 0; i < W2 * H; i++) frame[i] = f > 0 && screen.data[i] === prev[i] ? CLEAR : screen.data[i];
-    prev.set(screen.data);
-    for (let y = 0; y < H * scale; y++) {
-      const row = (y / scale | 0) * W2;
-      for (let x = 0; x < W2 * scale; x++) big[y * W2 * scale + x] = frame[row + (x / scale | 0)];
+    scene.draw(screen, duration ? at / 100 : still);
+    let x0 = W2, x1 = -1, y0 = H, y1 = -1;
+    for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W2; x++, i++) if (f === 0 || screen.data[i] !== prev[i]) {
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      y1 = y;
     }
-    gif.writeFrame(big, W2 * scale, H * scale, { palette: f === 0 ? palette2 : void 0, delay: step(starts[f]) * 10, transparent: true, transparentIndex: CLEAR, dispose: 1 });
+    const delay = step(at);
+    if (x1 < 0) {
+      if (!first) {
+        patch(delayAt, shownFor += delay);
+        continue;
+      }
+      x0 = x1 = y0 = y1 = 0;
+    }
+    const w = (x1 - x0 + 1) * scale, h = (y1 - y0 + 1) * scale;
+    const big = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      const row = (y0 + (y / scale | 0)) * W2 + x0;
+      for (let x = 0; x < w; x++) {
+        const i = row + (x / scale | 0);
+        big[y * w + x] = f > 0 && screen.data[i] === prev[i] ? CLEAR : screen.data[i];
+      }
+    }
+    prev.set(screen.data);
+    const begin = gif.bytesView().length;
+    gif.writeFrame(big, w, h, { palette: f === 0 ? palette2 : void 0, delay: delay * 10, transparent: true, transparentIndex: CLEAR, dispose: 1 });
+    if (f > 0) {
+      patch(begin + 9, x0 * scale);
+      patch(begin + 11, y0 * scale);
+    }
+    delayAt = f > 0 ? begin + 4 : firstDelay(gif.bytesView());
+    shownFor = delay;
   }
   gif.finish();
   return { bytes: gif.bytes(), frames, width: W2 * scale, height: H * scale };
+}
+function firstDelay(bytes) {
+  for (let i = 13; i < bytes.length; i++) if (bytes[i] === 33 && bytes[i + 1] === 249 && bytes[i + 2] === 4) return i + 4;
+  throw new Error("No frame in this GIF.");
 }
 
 // tools/profile.ts
@@ -2433,7 +2512,7 @@ async function main() {
   const out = option("out") ?? "exports/profile.gif";
   const data = flag("snapshot") ? snapshot : await readGitHub(parisDate(now));
   const weather = forced ?? await readWeather();
-  const gif = encodeGif(makeProfile(data, { season, light, weather, graph: "bank" }), { scale: 2, fps: 20, then: { from: CALM, fps: 10 }, repeat: { from: 2 * CALM, every: passFor(weather) } });
+  const gif = encodeGif(makeProfile(data, { season, light, weather, graph: "bank" }), { scale: 2, fps: 25, repeat: { from: 2 * CALM, every: passFor(weather) } });
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, gif.bytes);
   console.log(`${out}: ${season}, ${light}, ${weather}, ${(gif.bytes.length / 1e6).toFixed(1)} MB`);
